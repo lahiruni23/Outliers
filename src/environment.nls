@@ -1,0 +1,37 @@
+;; ============================================================
+;; environment.nls  —  OWNER: Person A
+;; The ocean strip: land, coast, food, lane positions.
+;; 1 patch = 1 km x 1 km. North (top) = Sri Lankan coast.
+;; ============================================================
+
+to setup-environment
+  ;; geometry
+  set coast-y max-pycor - 3                          ;; top 3 rows are land
+  set lane-y  coast-y - lane-distance-km             ;; centre of the current shipping lane
+  set south-y lane-y - (lane-shift-nm * 1.852)       ;; centre of the southern route (nm -> km)
+  set south-y max (list (min-pycor + 2) south-y)     ;; keep it inside the world
+
+  ;; land and food
+  ask patches [
+    set land? (pycor > coast-y)
+    ifelse land?
+      [ set food 0 ]
+      [ let d coast-y - pycor                          ;; distance from coast in km
+        ;; food falls off with distance from the coast, with some patch-to-patch noise
+        ;; ASSUMPTION: shape and scale are placeholders (food-scale-km slider)
+        set food (exp (0 - d / food-scale-km)) * (0.75 + random-float 0.5) ]
+  ]
+  set water patches with [ not land? ]
+  color-patches
+end
+
+to color-patches
+  ask patches [
+    ifelse land?
+      [ set pcolor 37 ]                                ;; sand / land
+      [ set pcolor scale-color blue food -0.3 1.6 ]    ;; lighter blue = more food
+  ]
+  ask patch round (max-pxcor * 0.55) (max-pycor - 1) [
+    set plabel "Mirissa" set plabel-color black
+  ]
+end

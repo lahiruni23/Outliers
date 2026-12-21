@@ -1,0 +1,53 @@
+;; ============================================================
+;; social.nls  —  OWNER: Person C
+;; Carcass detection, public pressure, shipping companies, government.
+;; BASE VERSION: detection and pressure work; companies and
+;; government are placeholders marked TODO.
+;; ============================================================
+
+to setup-social
+  set public-pressure 0
+  set government-proposed? false
+  set proposal-year 0
+end
+
+;; every tick
+to update-social
+  ;; public pressure fades over time. ASSUMPTION: 1% per day
+  set public-pressure public-pressure * (1 - 0.01 / ticks-per-day)
+end
+
+;; months when currents are assumed to carry carcasses offshore (lower detection)
+;; PLACEHOLDER: confirm the months from a source before using results
+to-report offshore-current-season?
+  report member? month-of-year [ 5 6 7 8 9 ]
+end
+
+;; whale procedure, called by whale-dies
+to carcass-detection
+  let p p-detect
+  if offshore-current-season? [ set p p * 0.5 ]     ;; ASSUMPTION: half as likely to be found
+  if random-float 1 < p [
+    set found-deaths found-deaths + 1
+    set public-pressure public-pressure + 1         ;; only FOUND deaths raise pressure
+  ]
+end
+
+;; ship reporter, called when a ship is created: which route does it take?
+;; BASE VERSION: a fixed share of ships (percent-rerouting slider) uses the southern route.
+;; TODO (C): replace with each company's monthly decision (cost, reputation, imitation beta).
+to-report pick-route
+  if lane-shift-nm = 0 [ report "current" ]
+  report ifelse-value (random-float 100 < percent-rerouting) [ "south" ] [ "current" ]
+end
+
+;; called every 30 days
+to monthly-decisions
+  ;; TODO (C): shipping companies decide: keep current lane or reroute south
+end
+
+;; called every 365 days
+to yearly-decisions
+  ;; TODO (C): government proposes relocation to the IMO when
+  ;; observed deaths + pressure > threshold; new lane applies after a delay
+end

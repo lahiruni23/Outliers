@@ -1,0 +1,52 @@
+;; ============================================================
+;; whales.nls  —  OWNER: Person A
+;; Blue whales: move towards food, switch between diving and surfacing.
+;; A whale can only be struck while it is surfaced.
+;; ============================================================
+
+to setup-whales
+  set-default-shape whales "circle"
+  create-whales n-whales [
+    set size 1.5
+    place-whale
+  ]
+end
+
+;; put the whale on a water patch, more likely where food is high
+to place-whale
+  let p one-of water
+  while [ random-float 1 > [food] of p ] [ set p one-of water ]
+  move-to p
+  setxy (xcor + (random-float 1) - 0.5) (ycor + (random-float 1) - 0.5)
+  set heading random 360
+  set surfaced? false
+end
+
+to go-whales
+  ask whales [
+    ;; surfacing: ASSUMPTION — each tick a whale is near the surface with chance surface-fraction
+    ;; TODO (A): replace with a surfacing timer (dive / surface cycle) if the team agrees
+    set surfaced? (random-float 1 < surface-fraction)
+    set color ifelse-value surfaced? [ white ] [ sky - 2 ]
+
+    ;; movement: half the time head for the richest neighbouring water patch, otherwise wander
+    ifelse random-float 1 < 0.5
+      [ let best max-one-of (neighbors with [ not land? ]) [ food ]
+        if best != nobody [ face best ] ]
+      [ rt (random 90) - 45 ]
+
+    let step 0.5    ;; km per tick (~3 km/h); ASSUMPTION
+    ifelse can-move? step and not [land?] of patch-ahead step
+      [ fd step ]
+      [ rt 180 ]
+  ]
+end
+
+;; called when a strike is lethal (from ships.nls)
+to whale-dies
+  set total-deaths total-deaths + 1
+  carcass-detection                      ;; social.nls decides whether the carcass is found
+  ifelse replace-dead-whales?
+    [ place-whale ]                      ;; keeps whale numbers constant so scenarios stay comparable
+    [ die ]
+end

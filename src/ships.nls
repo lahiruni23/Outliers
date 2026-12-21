@@ -1,0 +1,169 @@
+;; ============================================================
+;; ships.nls  —  OWNER: Person B
+;; Ships enter at the west or east edge, follow their route
+;; (current lane or southern route) and leave at the other edge.
+;; Strikes are checked along the WHOLE path moved in a tick,
+;; because a ship moves ~4 km per tick and would otherwise
+;; jump past whales.
+;; ============================================================
+
+to setup-ships
+  set-default-shape ships "default"
+  draw-route (route-points "current" 1) white
+  draw-route (route-points "current" -1) white
+  if lane-shift-nm > 0 [
+    draw-route (route-points "south" 1) yellow
+    draw-route (route-points "south" -1) yellow
+  ]
+end
+
+to go-ships
+  spawn-ships
+  ask ships [ move-ship ]
+end
+
+;; ---------- routes ----------
+
+;; horizontal distance (km) over which a rerouted ship moves from the lane to the southern route
+to-report taper-km
+  report 20
+end
+
+;; list of [x y] waypoints. which-route = "current" or "south"; dir = 1 eastbound, -1 westbound
+;; eastbound ships use the southern side of the lane, westbound the northern side (2 km apart)
+to-report route-points [ which-route dir ]
+  let side ifelse-value (dir = 1) [ -1 ] [ 1 ]
+  let y0 lane-y + side
+  let ys south-y + side
+  let pts ifelse-value (which-route = "current")
+    [ (list (list min-pxcor y0) (list max-pxcor y0)) ]
+    [ (list (list min-pxcor y0)
+            (list (min-pxcor + taper-km) ys)
+            (list (max-pxcor - taper-km) ys)
+            (list max-pxcor y0)) ]
+  report ifelse-value (dir = 1) [ pts ] [ reverse pts ]
+end
+
+;; length of the current lane, used to work out extra distance on the southern route
+to-report current-lane-length
+  report max-pxcor - min-pxcor
+end
+
+to draw-route [ pts col ]
+  create-turtles 1 [
+    set color col
+    set pen-size 1
+    setxy (item 0 first pts) (item 1 first pts)
+    pen-down
+    foreach but-first pts [ p -> setxy (item 0 p) (item 1 p) ]
+    die
+  ]
+end
+
+;; ---------- ships ----------
+
+to spawn-ships
+  ;; ships-per-day split evenly over the day's ticks, both directions together
+  let expected ships-per-day / ticks-per-day
+  let n floor expected
+  if random-float 1 < (expected - n) [ set n n + 1 ]
+  repeat n [ make-ship ]
+end
+
+to make-ship
+  create-ships 1 [
+    let dir one-of [ 1 -1 ]
+    set route pick-route                 ;; social.nls decides lane choice
+    set waypoints route-points route dir
+    setxy (item 0 first waypoints) (item 1 first waypoints)
+    set waypoints but-first waypoints
+    facexy (item 0 first waypoints) (item 1 first waypoints)
+    set speed-kn ship-speed-knots
+    set km-travelled 0
+    set ticks-in-area 0
+    set fuel-used 0
+    set size 2.5
+    set color ifelse-value (route = "current") [ red ] [ orange ]
+  ]
+end
+
+;; knots -> km per tick (1 knot = 1.852 km/h; 1 tick = 10 min)
+to-report knots-to-km-per-tick [ kn ]
+  report kn * 1.852 / 6
+end
+
+to move-ship
+  let step knots-to-km-per-tick speed-kn
+  set ticks-in-area ticks-in-area + 1
+  while [ step > 0 and not empty? waypoints ] [
+    let target first waypoints
+    let d distancexy (item 0 target) (item 1 target)
+    let x0 xcor
+    let y0 ycor
+    ifelse d <= step
+      [ setxy (item 0 target) (item 1 target)
+        set waypoints but-first waypoints
+        if not empty? waypoints [ facexy (item 0 first waypoints) (item 1 first waypoints) ]
+        set step step - d
+        record-leg x0 y0 d ]
+      [ facexy (item 0 target) (item 1 target)
+        fd step
+        record-leg x0 y0 step
+        set step 0 ]
+  ]
+  if empty? waypoints [ finish-transit ]
+end
+
+to record-leg [ x0 y0 len ]
+  set km-travelled km-travelled + len
+  ;; fuel in relative units: distance x (speed / 14 knots)^2   ASSUMPTION
+  set fuel-used fuel-used + len * ((speed-kn / 14) ^ 2)
+  check-strikes x0 y0 xcor ycor
+end
+
+to finish-transit
+  set ships-completed ships-completed + 1
+  set total-extra-km total-extra-km + (km-travelled - current-lane-length)
+  die
+end
+
+;; ---------- strikes ----------
+
+;; check every surfaced whale against the line segment the ship just travelled
+to check-strikes [ x0 y0 x1 y1 ]
+  let r strike-radius-m / 1000                      ;; m -> km (patches)
+  let vx x1 - x0
+  let vy y1 - y0
+  let len2 (vx * vx) + (vy * vy)
+  if len2 = 0 [ stop ]
+  let near whales with [
+    surfaced?
+    and xcor >= (min list x0 x1) - r and xcor <= (max list x0 x1) + r
+    and ycor >= (min list y0 y1) - r and ycor <= (max list y0 y1) + r ]
+  ask near [
+    let t (((xcor - x0) * vx) + ((ycor - y0) * vy)) / len2
+    set t max (list 0 (min (list 1 t)))
+    let px x0 + t * vx
+    let py y0 + t * vy
+    if sqrt (((xcor - px) ^ 2) + ((ycor - py) ^ 2)) <= r [
+      whale-encounter [speed-kn] of myself
+    ]
+  ]
+end
+
+;; whale procedure: a ship passed within strike-radius-m
+to whale-encounter [ kn ]
+  if random-float 1 < strike-chance [
+    set total-strikes total-strikes + 1
+    if random-float 1 < p-lethal kn [
+      set lethal-strikes lethal-strikes + 1
+      whale-dies
+    ]
+  ]
+end
+
+;; Vanderlaan & Taggart (2007): chance a strike is lethal, by ship speed in knots
+;; about 50% at ~11.9 knots, ~70% at 14 knots
+to-report p-lethal [ kn ]
+  report 1 / (1 + exp (4.89 - 0.41 * kn))
+end

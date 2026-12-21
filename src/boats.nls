@@ -1,0 +1,14 @@
+;; ============================================================
+;; boats.nls  —  OWNER: Person D
+;; Whale-watching boats (from Mirissa) and fishing boats.
+;; BASE VERSION: empty placeholders so the model runs.
+;; ============================================================
+
+to setup-boats
+  ;; TODO (D): create watch-boats at Mirissa and fishing-boats at harbours
+end
+
+to go-boats
+  ;; TODO (D): watch-boats approach recent sightings; fishing boats cross the lane;
+  ;; record a near-miss when a boat is within a set distance of a ship
+end
