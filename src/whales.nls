@@ -1,45 +1,117 @@
 ;; ============================================================
 ;; whales.nls  —  OWNER: Person A
-;; Blue whales: move towards food, switch between diving and surfacing.
+;; Blue whales: search for krill patches, forage there in groups,
+;; switch between diving and surfacing, and arrive or leave with the seasons.
 ;; A whale can only be struck while it is surfaced.
 ;; ============================================================
 
 to setup-whales
   set-default-shape whales "circle"
-  create-whales n-whales [
-    set size 1.5
+  create-whales whales-target [
+    set size 3
     place-whale
   ]
+  set surfaced-whales no-turtles
 end
 
-;; put the whale on a water patch, more likely where food is high
+;; put the whale in good habitat; half of new whales join a krill patch,
+;; so whales arrive into existing groups
 to place-whale
-  let p one-of water
-  while [ random-float 1 > [food] of p ] [ set p one-of water ]
-  move-to p
-  setxy (xcor + (random-float 1) - 0.5) (ycor + (random-float 1) - 0.5)
+  ifelse any? food-spots and random-float 1 < 0.5
+    [ let spot one-of food-spots
+      move-to spot
+      rt random 360
+      let d (random-float 3) / km-per-patch          ;; within 3 km of the patch centre
+      if can-move? d and not [land?] of patch-ahead d [ fd d ] ]
+    [ let p one-of water
+      while [ random-float 1 > [habitat] of p ] [ set p one-of water ]
+      move-to p
+      setxy (xcor + (random-float 1) - 0.5) (ycor + (random-float 1) - 0.5) ]
   set heading random 360
   set surfaced? false
 end
 
 to go-whales
   ask whales [
-    ;; surfacing: ASSUMPTION — each tick a whale is near the surface with chance surface-fraction
-    ;; TODO (A): replace with a surfacing timer (dive / surface cycle) if the team agrees
+    ;; surfacing: each tick a whale is near the surface with chance surface-fraction
+    ;; (0.25 = proportion of time at surface used by Priyadarshana et al. 2016)
     set surfaced? (random-float 1 < surface-fraction)
     set color ifelse-value surfaced? [ white ] [ sky - 2 ]
 
-    ;; movement: half the time head for the richest neighbouring water patch, otherwise wander
-    ifelse random-float 1 < 0.5
-      [ let best max-one-of (neighbors with [ not land? ]) [ food ]
-        if best != nobody [ face best ] ]
-      [ rt (random 90) - 45 ]
-
-    let step 0.5    ;; km per tick (~3 km/h); ASSUMPTION
-    ifelse can-move? step and not [land?] of patch-ahead step
-      [ fd step ]
-      [ rt 180 ]
+    ifelse [food] of patch-here > forage-threshold
+      [ forage ]
+      [ search ]
   ]
+  set surfaced-whales whales with [ surfaced? ]
+end
+
+;; on a krill patch: move slowly and turn a lot, staying inside the patch.
+;; If 3 or more whales are within 1 km, swim away from the nearest one, so whales
+;; spread over the patch in small groups (real mean group size ~3) instead of piling up.
+;; ASSUMPTION: 0.2 km per tick (~1.2 km/h)
+to forage
+  let crowd other whales in-radius (1 / km-per-patch)
+  ifelse count crowd >= 3
+    [ face min-one-of crowd [ distance myself ]
+      rt 180 + (random 60) - 30 ]
+    [ rt (random 120) - 60 ]
+  let ahead patch-ahead (0.2 / km-per-patch)
+  if ahead != nobody and ([land?] of ahead or [food] of ahead <= forage-threshold) [ rt 180 ]
+  whale-step 0.2
+end
+
+;; not on a krill patch: look ~5 km ahead in 8 directions and head for the most food
+;; ASSUMPTION: 1 km per tick (~6 km/h) when travelling
+to search
+  ifelse random-float 1 < 0.7
+    [ let look 5 / km-per-patch
+      let ahead map [ a -> patch-at-heading-and-distance a look ] [ 0 45 90 135 180 225 270 315 ]
+      let options (patch-set filter [ q -> q != nobody ] ahead) with [ not land? ]
+      let best max-one-of options [ food ]
+      if best != nobody and [food] of best > [food] of patch-here [ face best ] ]
+    [ rt (random 60) - 30 ]
+  whale-step 1.0
+end
+
+;; move km kilometres if there is water ahead, otherwise turn round
+to whale-step [ km ]
+  let step km / km-per-patch
+  ifelse can-move? step and not [land?] of patch-ahead step
+    [ fd step ]
+    [ rt 180 ]
+end
+
+;; ---------- seasonal numbers ----------
+;; Blue whales seen per trip off Mirissa in each month of 2015 (Liyanage et al. 2023).
+;; June and July had no trips: values are ASSUMED by interpolating May and August.
+to-report monthly-whale-index
+  report [ 4.3 1.5 2.9 5.8 1.2 1.6 2.1 2.5 0.5 0.6 0.3 5.5 ]
+end
+
+;; number of whales in the area relative to the Feb-Apr survey period of
+;; Priyadarshana et al. (2016), whose abundance (~270) is the n-whales default.
+;; Values between months are interpolated day by day. Day 0 = 1 January.
+to-report season-factor
+  if not seasonal-whales? [ report 1 ]
+  let idx monthly-whale-index
+  let reference mean (sublist idx 1 4)
+  let pos ((day mod 365) / 30.42) - 0.5
+  let m0 floor pos
+  let frac pos - m0
+  let a item ((m0 + 12) mod 12) idx
+  let b item ((m0 + 13) mod 12) idx
+  report (a + frac * (b - a)) / reference
+end
+
+to-report whales-target
+  report round (n-whales * season-factor)
+end
+
+;; once a day: whales arrive or leave so the number follows the season
+to adjust-whale-numbers
+  let diff whales-target - count whales
+  if diff > 0 [ create-whales diff [ set size 3 place-whale ] ]
+  if diff < 0 [ ask n-of (0 - diff) whales [ die ] ]
 end
 
 ;; called when a strike is lethal (from ships.nls)

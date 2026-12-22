@@ -1,37 +1,216 @@
 ;; ============================================================
 ;; environment.nls  —  OWNER: Person A
-;; The ocean strip: land, coast, food, lane positions.
-;; 1 patch = 1 km x 1 km. North (top) = Sri Lankan coast.
+;; Real geography of the study area south of Sri Lanka.
+;;
+;; The world is a 0.01-degree grid (1 patch = 0.01 deg, about 1.11 km)
+;; covering 79.5-82.0 E and 5.0-6.5 N (the Priyadarshana et al. 2016
+;; survey area around Dondra Head).
+;;
+;; data/ship_presence_south_SL_2026.asc = real ship presence hours per
+;; cell from Global Fishing Watch AIS data, 16 Sep - 16 Dec 2026.
+;; Cells with no value (NODATA) are land. The coastline was rebuilt from
+;; where AIS data stops, so it may include a narrow strip (~1 km) of
+;; near-shore water with no AIS signals.
 ;; ============================================================
 
-to setup-environment
-  ;; geometry
-  set coast-y max-pycor - 3                          ;; top 3 rows are land
-  set lane-y  coast-y - lane-distance-km             ;; centre of the current shipping lane
-  set south-y lane-y - (lane-shift-nm * 1.852)       ;; centre of the southern route (nm -> km)
-  set south-y max (list (min-pycor + 2) south-y)     ;; keep it inside the world
+;; ---------- map extent and coordinate helpers ----------
+to-report map-west   report 79.5 end
+to-report map-south  report 5.0  end
+to-report deg-per-patch report 0.01 end
 
-  ;; land and food
-  ask patches [
-    set land? (pycor > coast-y)
-    ifelse land?
-      [ set food 0 ]
-      [ let d coast-y - pycor                          ;; distance from coast in km
-        ;; food falls off with distance from the coast, with some patch-to-patch noise
-        ;; ASSUMPTION: shape and scale are placeholders (food-scale-km slider)
-        set food (exp (0 - d / food-scale-km)) * (0.75 + random-float 0.5) ]
-  ]
+;; latitude (deg N) -> patch y coordinate, longitude (deg E) -> patch x
+to-report lat-to-y [ lat ]
+  report (lat - map-south) / deg-per-patch - 0.5
+end
+
+to-report lon-to-x [ lon ]
+  report (lon - map-west) / deg-per-patch - 0.5
+end
+
+to-report y-to-lat [ y ]
+  report map-south + (y + 0.5) * deg-per-patch
+end
+
+;; ---------- setup ----------
+to setup-environment
+  set km-per-patch 1.11
+
+  load-gis-data
+
+  ;; Real lane positions, measured from the Global Fishing Watch data:
+  ;; two bands of traffic south of Dondra Head at ~5.82 N (~11 km) and ~5.72 N (~22 km).
+  ;; ASSUMPTION: westbound ships use the northern band, eastbound the southern band
+  ;; (ships keep to starboard). The data has no direction, so this is not confirmed.
+  set lane-north-y lat-to-y 5.82
+  set lane-south-y lat-to-y 5.72
+  set lane-y (lane-north-y + lane-south-y) / 2
+
+  ;; southern route: lane-shift-nm further south (nm -> km -> patches)
+  set south-shift (lane-shift-nm * 1.852) / km-per-patch
+
+  compute-coast-distance
   set water patches with [ not land? ]
+
+  ;; whale habitat (this year) and moving krill patches -> food
+  start-new-year
+  setup-food-spots
+  update-food
   color-patches
 end
 
+;; read the real ship density grid and the land mask
+to load-gis-data
+  gis:load-coordinate-system "data/ship_presence_south_SL_2026.prj"
+  let ds gis:load-dataset "data/ship_presence_south_SL_2026.asc"
+  gis:set-world-envelope gis:envelope-of ds
+  gis:apply-raster ds ship-density
+  ask patches [
+    ;; a cell with no value comes in as NaN, which is neither <= 0 nor >= 0
+    ifelse (ship-density <= 0) or (ship-density >= 0)
+      [ set land? false ]
+      [ set land? true
+        set ship-density 0 ]
+  ]
+end
+
+;; distance (km) from each patch to the coast directly north of it
+to compute-coast-distance
+  ;; for each column, the lowest land patch is the coastline;
+  ;; columns with no land in the map have their coast north of the map
+  let coast n-values world-width [ max-pycor + 20 ]
+  ask patches with [ land? ] [
+    if pycor < item pxcor coast [ set coast replace-item pxcor coast pycor ]
+  ]
+  ask patches [
+    set coast-dist-km max (list 0 (((item pxcor coast) - pycor) * km-per-patch))
+  ]
+end
+
+;; ---------- drawing ----------
 to color-patches
   ask patches [
     ifelse land?
-      [ set pcolor 37 ]                                ;; sand / land
-      [ set pcolor scale-color blue food -0.3 1.6 ]    ;; lighter blue = more food
+      [ set pcolor 37 ]
+      [ ifelse map-view = "ship density"
+          [ set pcolor scale-color magenta (ln (1 + ship-density)) 0 9.5 ]
+          [ set pcolor scale-color blue food -0.3 1.6 ] ]
   ]
-  ask patch round (max-pxcor * 0.55) (max-pycor - 1) [
-    set plabel "Mirissa" set plabel-color black
+  draw-labels
+end
+
+;; ---------- map labels ----------
+;; NetLogo draws a label just to the LEFT of its patch, so each label is
+;; placed at the right-hand end of where the text should appear.
+to draw-labels
+  ask patches [ set plabel "" ]
+  ;; places (approximate coordinates)
+  place-label 81.05 6.40 "SRI LANKA" black
+  place-label 80.27 6.12 "Galle" black
+  place-label 80.50 6.01 "Mirissa" black
+  place-label 80.66 5.97 "Dondra Head" black
+  place-label 80.90 6.10 "Tangalle" black
+  ;; lanes, from the real data (patch coordinates)
+  place-label-xy (lon-to-x 79.95) (lane-north-y + 2) "current lane (westbound)" white
+  place-label-xy (lon-to-x 79.95) (lane-south-y + 2) "current lane (eastbound)" white
+  if lane-shift-nm > 0 and percent-rerouting > 0 [
+    place-label-xy (lon-to-x 81.00) (lane-north-y - south-shift + 2) "southern route (westbound)" yellow
+    place-label-xy (lon-to-x 81.00) (lane-south-y - south-shift + 2) "southern route (eastbound)" yellow
+  ]
+end
+
+to place-label [ lon lat txt col ]
+  place-label-xy (lon-to-x lon) (lat-to-y lat) txt col
+end
+
+to place-label-xy [ x y txt col ]
+  let p patch (round x) (round y)
+  if p != nobody [ ask p [ set plabel txt set plabel-color col ] ]
+end
+
+;; ============================================================
+;; WHALE HABITAT, KRILL PATCHES AND FOOD
+;;
+;; habitat = where whales can find food in this year: a band along the
+;;   shelf edge, peaking habitat-peak-km from the coast.
+;;   Sightings average ~11.7 km from shore in normal years and 16.6 km in the
+;;   wet year 2011, when whales moved into deeper water (de Vos et al. 2014).
+;; food    = habitat x moving krill patches (food-spots). Whales gather at
+;;   these patches, which gives the patchy groups seen in real surveys
+;;   (mean group size ~3, up to 20; Liyanage et al. 2023).
+;; ============================================================
+
+;; called at setup and at the start of every simulated year
+to start-new-year
+  ifelse year-to-year-variation?
+    [ set wet-year? (random-float 1 < p-wet-year) ]
+    [ set wet-year? false ]
+  set habitat-peak-km food-peak-km + (ifelse-value wet-year? [ wet-year-shift-km ] [ 0 ])
+  compute-habitat
+end
+
+to compute-habitat
+  ask patches [
+    ifelse land?
+      [ set habitat 0 ]
+      [ set habitat exp (0 - ((coast-dist-km - habitat-peak-km) ^ 2) / (2 * (food-width-km ^ 2))) ]
+  ]
+end
+
+to-report year-type
+  report ifelse-value wet-year? [ "wet" ] [ "normal" ]
+end
+
+;; ---------- krill patches ----------
+to setup-food-spots
+  set-default-shape food-spots "circle"
+  repeat n-krill-patches [ make-food-spot ]
+  ;; start them at random ages so they don't all fade at once
+  ask food-spots [
+    set age random lifetime
+    set intensity sin (180 * age / lifetime)
+  ]
+end
+
+to make-food-spot
+  ;; a new krill patch appears in good habitat
+  let p one-of water
+  while [ random-float 1 > [habitat] of p ] [ set p one-of water ]
+  create-food-spots 1 [
+    move-to p
+    set hidden? true
+    set heading random 360
+    set spot-radius-km 3 + random-float 5     ;; ASSUMPTION: 3-8 km across
+    set lifetime 5 + random 26               ;; ASSUMPTION: lasts 5-30 days
+    set age 0
+    set intensity 0
+  ]
+end
+
+;; once a day: krill patches age, drift and are replaced
+to update-food-spots
+  ask food-spots [
+    set age age + 1
+    ;; strength rises then fades over the patch's life
+    set intensity sin (180 * age / lifetime)
+    ;; drift with currents. ASSUMPTION: krill-drift-km per day, slowly changing direction
+    rt (random 40) - 20
+    let step krill-drift-km / km-per-patch
+    ifelse can-move? step and not [land?] of patch-ahead step
+      [ fd step ]
+      [ rt 180 ]
+    if age >= lifetime or [habitat] of patch-here < 0.05 [ die ]
+  ]
+  while [ count food-spots < n-krill-patches ] [ make-food-spot ]
+end
+
+;; once a day: food = background from habitat + krill patches
+to update-food
+  ask water [ set food 0.15 * habitat ]
+  ask food-spots [
+    let s spot-radius-km / km-per-patch
+    let k intensity
+    ask patches in-radius (2 * s) with [ not land? ] [
+      set food food + k * exp (0 - ((distance myself) ^ 2) / (2 * (s ^ 2)))
+    ]
   ]
 end
