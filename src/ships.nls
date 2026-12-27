@@ -11,11 +11,11 @@
 
 to setup-ships
   set-default-shape ships "default"
-  draw-route (route-points "current" 1) white
-  draw-route (route-points "current" -1) white
-  if lane-shift-nm > 0 and percent-rerouting > 0 [
-    draw-route (route-points "south" 1) yellow
-    draw-route (route-points "south" -1) yellow
+  draw-route (route-points "current" 1 0 0) white
+  draw-route (route-points "current" -1 0 0) white
+  if lane-shift-nm > 0 [
+    draw-route (route-points "south" 1 0 0) yellow
+    draw-route (route-points "south" -1 0 0) yellow
   ]
 end
 
@@ -27,16 +27,21 @@ end
 ;; ---------- routes ----------
 
 ;; horizontal distance (km) over which a rerouted ship moves from the lane to the southern route
+;; EVIDENCE: 42 km makes the 15 nm route 16.7 km (9 nm) longer, the middle of the 5-12 nm
+;; extra distance estimated by Priyadarshana et al. (2016)
 to-report taper-km
-  report 20
+  report 42
 end
 
 ;; list of [x y] waypoints (patch coordinates). which-route = "current" or "south";
 ;; dir = 1 eastbound, -1 westbound.
-;; ASSUMPTION: eastbound ships use the southern lane band, westbound the northern band.
-to-report route-points [ which-route dir ]
-  let y0 ifelse-value (dir = 1) [ lane-south-y ] [ lane-north-y ]
-  let ys max (list (min-pycor + 1) (y0 - south-shift))
+;; Eastbound ships use the southern lane band, westbound the northern band (GFW tracks 2026).
+;; lane-off and south-off move the ship a little to the side (patches), so ships do not all
+;; sail on exactly the same line.
+to-report route-points [ which-route dir lane-off south-off ]
+  let lane ifelse-value (dir = 1) [ lane-south-y ] [ lane-north-y ]
+  let y0 lane + lane-off
+  let ys max (list (min-pycor + 1) (min (list lane (lane - south-shift + south-off))))
   let t taper-km / km-per-patch
   let pts ifelse-value (which-route = "current")
     [ (list (list min-pxcor y0) (list max-pxcor y0)) ]
@@ -50,6 +55,18 @@ end
 ;; length of the current lane in km, used to work out extra distance on the southern route
 to-report current-lane-length-km
   report (max-pxcor - min-pxcor) * km-per-patch
+end
+
+;; how far ships spread to each side of the route (standard deviation, km)
+;; EVIDENCE: measured from the GFW traffic map off Dondra Head, Sep-Dec 2026.
+to-report lane-spread-km
+  report 2.5
+end
+
+;; ships that choose to go south today are spread widely (12 km) around a line about 15 nm
+;; south of the lanes; in an official new lane (all ships move) they keep lane width.
+to-report south-spread-km
+  report ifelse-value (relocated? or (not companies-decide? and percent-rerouting = 100)) [ lane-spread-km ] [ 12 ]
 end
 
 to draw-route [ pts col ]
@@ -75,19 +92,38 @@ end
 
 to make-ship
   create-ships 1 [
-    let dir one-of [ 1 -1 ]
+    ;; EVIDENCE: 45% eastbound, 55% westbound (4,053 full crossings, GFW Sep-Nov 2026)
+    let dir ifelse-value (random-float 1 < 0.45) [ 1 ] [ -1 ]
+    set port-call? (random-float 100 < port-traffic-percent)
+    set owner-co pick-company            ;; social.nls: company, weighted by fleet size
     set route pick-route                 ;; social.nls decides lane choice
     set waypoints route-points route dir
+        ((random-normal 0 lane-spread-km) / km-per-patch)
+        ((random-normal 0 south-spread-km) / km-per-patch)
     setxy (item 0 first waypoints) (item 1 first waypoints)
     set waypoints but-first waypoints
     facexy (item 0 first waypoints) (item 1 first waypoints)
-    set speed-kn ship-speed-knots
+    set speed-kn pick-speed
     set km-travelled 0
-    set ticks-in-area 0
     set fuel-used 0
     set size 2.5
     set color ifelse-value (route = "current") [ red ] [ orange ]
   ]
+end
+
+;; ship speed in knots
+;; "fixed": every ship sails at SHIP-SPEED-KNOTS (used by E1-E3)
+;; "real 2026 mix": drawn from the speeds of 3,967 cargo ships that crossed the
+;; area in Sep-Nov 2026 (Global Fishing Watch AIS, gate version v2; median 11 kn,
+;; mean 11.9). The list holds the 0%, 10%, 20% ... 100% points of that data; a random
+;; point is picked and values in between are interpolated.
+;; Transits slower than 6 kn (2%, mostly ships that stopped) are left out.
+to-report pick-speed
+  if speed-mode = "fixed" [ report ship-speed-knots ]
+  let points [ 6 8.2 9.4 10.1 11 11 12 13.2 14.6 16.4 21.9 ]
+  let u random-float 10
+  let i floor u
+  report (item i points) + (u - i) * ((item (i + 1) points) - (item i points))
 end
 
 ;; knots -> km per tick (1 knot = 1.852 km/h; 1 tick = 10 min)
@@ -101,7 +137,6 @@ end
 
 to move-ship
   let step knots-to-patches-per-tick speed-kn
-  set ticks-in-area ticks-in-area + 1
   while [ step > 0 and not empty? waypoints ] [
     let target first waypoints
     let d distancexy (item 0 target) (item 1 target)
@@ -130,9 +165,15 @@ to record-leg [ x0 y0 len ]
   check-strikes x0 y0 xcor ycor
 end
 
+;; extra distance, time and fuel are measured against a REFERENCE ship:
+;; current lane at 14 knots (the proposal's baseline)
 to finish-transit
+  let base-km current-lane-length-km
   set ships-completed ships-completed + 1
-  set total-extra-km total-extra-km + (km-travelled - current-lane-length-km)
+  set total-extra-km total-extra-km + (km-travelled - base-km)
+  set total-extra-hours total-extra-hours
+      + (km-travelled / (speed-kn * 1.852)) - (base-km / (14 * 1.852))
+  set total-extra-fuel-pct total-extra-fuel-pct + 100 * (fuel-used - base-km) / base-km
   die
 end
 
@@ -163,6 +204,10 @@ end
 ;; whale procedure: a ship passed within strike-radius-m
 to whale-encounter [ kn ]
   set total-encounters total-encounters + 1
+  ;; expected deaths under BOTH published lethality rules (less random noise than counting
+  ;; deaths, and lets one run compare the two rules)
+  set expected-deaths-2007 expected-deaths-2007 + strike-chance * p-lethal-2007 kn
+  set expected-deaths-2025 expected-deaths-2025 + strike-chance * p-lethal-2025 kn
   if random-float 1 < strike-chance [
     set total-strikes total-strikes + 1
     if random-float 1 < p-lethal kn [
@@ -172,8 +217,19 @@ to whale-encounter [ kn ]
   ]
 end
 
-;; Vanderlaan & Taggart (2007): chance a strike is lethal, by ship speed in knots
-;; about 50% at ~11.9 knots, ~70% at 14 knots
+;; chance a strike kills the whale, using the rule chosen on the interface
 to-report p-lethal [ kn ]
+  report ifelse-value (lethality-rule = "2025 large ships") [ p-lethal-2025 kn ] [ p-lethal-2007 kn ]
+end
+
+;; Garrison et al. (2025), Table 3: ships of 108 m or longer, whales other than humpbacks
+;; about 89% at 10 knots, 93% at 14 knots. ASSUMPTION: all ships here are 108 m or longer
+to-report p-lethal-2025 [ kn ]
+  report 1 / (1 + exp (0 - (-1.744 + 2.498 + 0.129 * kn)))
+end
+
+;; Vanderlaan & Taggart (2007): older rule, does not use ship size
+;; about 50% at ~11.9 knots, ~70% at 14 knots
+to-report p-lethal-2007 [ kn ]
   report 1 / (1 + exp (4.89 - 0.41 * kn))
 end

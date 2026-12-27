@@ -1,6 +1,6 @@
 ;; ============================================================
 ;; whales.nls  —  OWNER: Person A
-;; Blue whales: search for krill patches, forage there in groups,
+;; Blue whales: search for food patches, forage there in groups,
 ;; switch between diving and surfacing, and arrive or leave with the seasons.
 ;; A whale can only be struck while it is surfaced.
 ;; ============================================================
@@ -14,7 +14,7 @@ to setup-whales
   set surfaced-whales no-turtles
 end
 
-;; put the whale in good habitat; half of new whales join a krill patch,
+;; put the whale in good habitat; half of new whales join a food patch,
 ;; so whales arrive into existing groups
 to place-whale
   ifelse any? food-spots and random-float 1 < 0.5
@@ -45,23 +45,23 @@ to go-whales
   set surfaced-whales whales with [ surfaced? ]
 end
 
-;; on a krill patch: move slowly and turn a lot, staying inside the patch.
+;; on a food patch: move slowly and turn a lot, staying inside the patch.
 ;; If 3 or more whales are within 1 km, swim away from the nearest one, so whales
 ;; spread over the patch in small groups (real mean group size ~3) instead of piling up.
-;; ASSUMPTION: 0.2 km per tick (~1.2 km/h)
+;; EVIDENCE: 0.18 km per tick = 1.05 km/h, blue whales in feeding areas (Bailey et al. 2009, satellite tags)
 to forage
   let crowd other whales in-radius (1 / km-per-patch)
   ifelse count crowd >= 3
     [ face min-one-of crowd [ distance myself ]
       rt 180 + (random 60) - 30 ]
     [ rt (random 120) - 60 ]
-  let ahead patch-ahead (0.2 / km-per-patch)
+  let ahead patch-ahead (0.18 / km-per-patch)
   if ahead != nobody and ([land?] of ahead or [food] of ahead <= forage-threshold) [ rt 180 ]
-  whale-step 0.2
+  whale-step 0.18
 end
 
-;; not on a krill patch: look ~5 km ahead in 8 directions and head for the most food
-;; ASSUMPTION: 1 km per tick (~6 km/h) when travelling
+;; not on a food patch: look ~5 km ahead in 8 directions and head for the most food
+;; EVIDENCE: 0.62 km per tick = 3.7 km/h, blue whales travelling (Bailey et al. 2009, satellite tags)
 to search
   ifelse random-float 1 < 0.7
     [ let look 5 / km-per-patch
@@ -70,7 +70,7 @@ to search
       let best max-one-of options [ food ]
       if best != nobody and [food] of best > [food] of patch-here [ face best ] ]
     [ rt (random 60) - 30 ]
-  whale-step 1.0
+  whale-step 0.62
 end
 
 ;; move km kilometres if there is water ahead, otherwise turn round

@@ -1,15 +1,159 @@
 ;; ============================================================
 ;; social.nls  —  OWNER: Person C
 ;; Carcass detection, public pressure, shipping companies, government.
-;; BASE VERSION: detection and pressure work; companies and
-;; government are placeholders marked TODO.
+;;
+;; SHIPPING COMPANIES (hidden turtles, breed "companies")
+;;   EVIDENCE
+;;   - Ships may choose: about 20% passed south of the lanes in 2013, 33% in 2022-23
+;;     (MEPC 80/16/3) and 33% in Sep-Nov 2026 (our Global Fishing Watch data).
+;;   - Companies set a policy and keep it: 84% of the 807 ships that crossed more than once
+;;     in Sep-Nov 2026 always used the same route. MSC changed once, in 2022, after
+;;     environmental groups asked it to, and 94% of its crossings were south in 2026.
+;;   RULE (ASSUMPTION, calibrated to those shares)
+;;   - Each month a company reviews its policy with chance REVIEW-CHANCE (0.08 = about once
+;;     a year). It then picks the southern route with chance 1 / (1 + exp(-6 * U)), where
+;;        U = reputation-concern * pressure / (pressure + 3)
+;;          + IMITATION-BETA * (fleet share already rerouting)
+;;          + 0.8 if it already reroutes (keeps its policy)
+;;          - cost-sensitivity * (extra km of the southern route / 30)
+;;   - Tested outside NetLogo: starting from 20%, the median share is about 34% after 10
+;;     years and 35% after 13; starting from 33% it is about 36% after 5 years.
+;;   - With COMPANIES-DECIDE? off the share stays at PERCENT-REROUTING (E0-E3).
+;;
+;; PORT SHIPS
+;;   - About 15% of ships call at Sri Lankan ports (R. Leaper, Discover Wildlife 2025). Under the
+;;     2023 proposal they keep using the present lane. All shares here are of THROUGH ships.
+;;
+;; GOVERNMENT
+;;   EVIDENCE
+;;   - Sri Lanka has been asked to move the lane since the 2010s and opposed it at the IMO
+;;     in 2023, so GOVERNMENT-DECIDES? is OFF by default (today's reality).
+;;   - Bay of Fundy, Canada: proposed to the IMO in 2002, lanes moved on 1 July 2003,
+;;     so IMO-DELAY-YEARS = 1.
+;;   WHAT-IF RULE (ASSUMPTION, used only when the switch is on)
+;;   - Once a year it proposes the move when
+;;        deaths found this year + public pressure
+;;          > GOVT-THRESHOLD * (1 + PORT-COST-WEIGHT * extra km / 30)
+;;   - GOVT-THRESHOLD is 8 because about 5 reported deaths a year in 2010-2012 did not
+;;     lead to a proposal.
 ;; ============================================================
 
 to setup-social
   set public-pressure 0
   set government-proposed? false
-  set proposal-year 0
+  set proposal-year -1
+  set relocated? false
+  set relocation-year -1
+  set found-this-year 0
+  set year-50pc-reached -1
+  setup-companies
 end
+
+;; ---------- companies ----------
+
+to setup-companies
+  create-companies n-companies [
+    hide-turtle
+    set fleet-share exp (random-normal 0 1)            ;; uneven sizes, normalised below
+    ;; calibrated to the real shares: 20% in 2013, 33% in 2022-23 and 2026
+    set cost-sensitivity max (list 0 (random-normal 1.5 0.5))
+    set reputation-concern max (list 0 (random-normal 0.6 0.18))
+    set rerouting? false
+  ]
+  let total sum [ fleet-share ] of companies
+  ask companies [ set fleet-share fleet-share / total ]
+  ;; starting adopters: the companies most willing to reroute go first. A company is
+  ;; added only if that brings the share closer to percent-rerouting (no overshoot).
+  let target percent-rerouting / 100
+  let share 0
+  foreach sort-by [ [ a b ] -> [ willingness ] of a > [ willingness ] of b ] companies [ c ->
+    let new-share share + [ fleet-share ] of c
+    if abs (new-share - target) < abs (share - target) [
+      ask c [ set rerouting? true ]
+      set share new-share
+    ]
+  ]
+  if target >= 0.5 [ set year-50pc-reached 0 ]
+end
+
+;; company reporter: how willing it is to reroute at a moderate level of public pressure
+to-report willingness
+  report (reputation-concern * 0.4) - (cost-sensitivity * south-extra-km / 30)
+end
+
+;; share of traffic (by fleet size) whose company uses the southern route
+to-report company-share-rerouting
+  report sum [ fleet-share ] of companies with [ rerouting? ]
+end
+
+;; extra km a ship sails on the southern route (the two diagonal tapers)
+to-report south-extra-km
+  let t taper-km
+  let s lane-shift-nm * 1.852
+  report 2 * (sqrt (t * t + s * s) - t)
+end
+
+;; a company drawn at random, weighted by fleet size (used when a ship is created)
+to-report pick-company
+  let r random-float 1
+  let acc 0
+  let chosen nobody
+  foreach sort companies [ c ->
+    if chosen = nobody [
+      set acc acc + [ fleet-share ] of c
+      if r < acc [ set chosen c ]
+    ]
+  ]
+  report ifelse-value (chosen = nobody) [ one-of companies ] [ chosen ]
+end
+
+;; ship reporter, called when a ship is created: which route does it take?
+to-report pick-route
+  if lane-shift-nm = 0 [ report "current" ]
+  if port-call? [ report "current" ]                   ;; ships visiting Sri Lankan ports stay near the coast
+  if relocated? [ report "south" ]                     ;; official new lane: everyone moves
+  ifelse companies-decide?
+    [ report ifelse-value ([ rerouting? ] of owner-co) [ "south" ] [ "current" ] ]
+    [ report ifelse-value (random-float 100 < percent-rerouting) [ "south" ] [ "current" ] ]
+end
+
+;; called every 30 days
+to monthly-decisions
+  if (not companies-decide?) or relocated? or lane-shift-nm = 0 [ stop ]
+  let share company-share-rerouting                    ;; everyone sees last month's share
+  let p-eff public-pressure / (public-pressure + 3)
+  let cost south-extra-km / 30
+  ask companies [
+    if random-float 1 < review-chance [
+      let habit ifelse-value rerouting? [ 0.8 ] [ 0 ]
+      let u (reputation-concern * p-eff) + (imitation-beta * share) + habit - (cost-sensitivity * cost)
+      set rerouting? (random-float 1 < 1 / (1 + exp (-6 * u)))
+    ]
+  ]
+  if year-50pc-reached < 0 and company-share-rerouting >= 0.5 [ set year-50pc-reached day / 365 ]
+end
+
+;; ---------- government ----------
+
+;; called every 365 days
+to yearly-decisions
+  let this-year round (day / 365)                      ;; years completed
+  if government-decides? and (not government-proposed?) and lane-shift-nm > 0 [
+    let evidence found-this-year + public-pressure
+    let threshold govt-threshold * (1 + port-cost-weight * south-extra-km / 30)
+    if evidence > threshold [
+      set government-proposed? true
+      set proposal-year this-year
+    ]
+  ]
+  if government-proposed? and (not relocated?) and this-year >= proposal-year + imo-delay-years [
+    set relocated? true
+    set relocation-year this-year
+  ]
+  set found-this-year 0
+end
+
+;; ---------- detection and pressure ----------
 
 ;; every tick
 to update-social
@@ -17,37 +161,30 @@ to update-social
   set public-pressure public-pressure * (1 - 0.01 / ticks-per-day)
 end
 
-;; months when currents are assumed to carry carcasses offshore (lower detection)
-;; PLACEHOLDER: confirm the months from a source before using results
+;; NE monsoon, December to April: winds and currents carry dead whales away from the shore,
+;; so few are found (EVIDENCE: Priyadarshana et al. 2016)
 to-report offshore-current-season?
-  report member? month-of-year [ 5 6 7 8 9 ]
+  report member? month-of-year [ 12 1 2 3 4 ]
 end
 
 ;; whale procedure, called by whale-dies
 to carcass-detection
-  let p p-detect
-  if offshore-current-season? [ set p p * 0.5 ]     ;; ASSUMPTION: half as likely to be found
+  ;; P-DETECT is the yearly average (EVIDENCE: 20-30% of deaths are reported, Nanayakkara 2017).
+  ;; ASSUMPTION: half as likely in the drift season. 0.75 and 1.5 keep the average at P-DETECT,
+  ;; because about 70% of whales are here in those months.
+  let p min (list 1 (p-detect * (ifelse-value offshore-current-season? [ 0.75 ] [ 1.5 ])))
   if random-float 1 < p [
     set found-deaths found-deaths + 1
+    set found-this-year found-this-year + 1
     set public-pressure public-pressure + 1         ;; only FOUND deaths raise pressure
   ]
 end
 
-;; ship reporter, called when a ship is created: which route does it take?
-;; BASE VERSION: a fixed share of ships (percent-rerouting slider) uses the southern route.
-;; TODO (C): replace with each company's monthly decision (cost, reputation, imitation beta).
-to-report pick-route
-  if lane-shift-nm = 0 [ report "current" ]
-  report ifelse-value (random-float 100 < percent-rerouting) [ "south" ] [ "current" ]
-end
+;; ---------- outputs ----------
 
-;; called every 30 days
-to monthly-decisions
-  ;; TODO (C): shipping companies decide: keep current lane or reroute south
-end
-
-;; called every 365 days
-to yearly-decisions
-  ;; TODO (C): government proposes relocation to the IMO when
-  ;; observed deaths + pressure > threshold; new lane applies after a delay
+;; share of traffic assigned to the southern route right now
+to-report share-rerouting
+  if lane-shift-nm = 0 [ report 0 ]
+  if relocated? [ report 1 ]
+  report ifelse-value companies-decide? [ company-share-rerouting ] [ percent-rerouting / 100 ]
 end

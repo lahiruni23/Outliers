@@ -31,7 +31,12 @@ In NetLogo, the `.nls` files open from the **Includes** menu on the Code tab.
 ## Status of the base model
 
 - Working: real map of the area south of Sri Lanka (79.5–82.0 °E, 5.0–6.5 °N) with real ship traffic from Global Fishing Watch, real lane positions, whales and food, ships on current/southern routes, strikes along the full path, speed-based lethality, carcass detection, public pressure.
-- TODO: company route decisions and government proposal (`social.nls`), small boats (`boats.nls`), BehaviorSpace experiments E1–E5.
+- Working (Dec 2026 update): ship speeds drawn from real 2026 AIS speeds; shipping companies choose their route each month (cost, reputation, imitation); the government proposes relocation to the IMO once a year and the new lane applies after a delay; extra km, hours and fuel per ship; BehaviorSpace experiments E0–E7 (Tools > BehaviorSpace).
+- TODO: small boats (`boats.nls`); run E0 first and set `strike-chance` so that mean `expected-deaths-2025` is about 20 (see `docs/parameters.md`).
+
+## Running the experiments
+
+Tools > BehaviorSpace, pick E0 first, then E1…E7, Run, choose "Table output", save the CSV in `results/`. Set "Simultaneous runs in parallel" to the number of CPU cores. E0–E3, E6 and E7 runs are 1 model year each; E4 and E5 are 10 years each and are slow, so run them last.
 
 ## Rules for working together
 
